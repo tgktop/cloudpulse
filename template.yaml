@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  CloudPulse serverless website uptime and latency monitor using EventBridge,
+  AWS Lambda, Amazon DynamoDB, and Amazon SNS.
+
+Parameters:
+  TargetUrls:
+    Type: String
+    Default: "https://httpbin.org/status/200,https://example.com"
+    Description: Comma-separated list of target URLs to monitor.
+  ScheduleExpression:
+    Type: String
+    Default: "rate(5 minutes)"
+    Description: EventBridge schedule expression for health checks.
+  RequestTimeoutSeconds:
+    Type: String
+    Default: "5"
+    Description: Per-request HTTP timeout in seconds.
+  LatencyThresholdMs:
+    Type: String
+    Default: "1000"
+    Description: Latency threshold in milliseconds before flagging a breach.
+  LogTtlDays:
+    Type: String
+    Default: "30"
+    Description: Number of days before DynamoDB TTL expires health-check logs.
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Optional email address to subscribe to the CloudPulse SNS alert topic.
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  HealthChecksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-health-checks"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: target_url
+          AttributeType: S
+        - AttributeName: checked_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: target_url
+          KeyType: HASH
+        - AttributeName: checked_at
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-alerts"
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  CheckerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-checker"
+      CodeUri: .
+      Handler: src.checker.handler.lambda_handler
+      Runtime: python3.13
+      Architectures:
+        - x86_64
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          DYNAMODB_TABLE_NAME: !Ref HealthChecksTable
+          SNS_TOPIC_ARN: !Ref AlertsTopic
+          TARGET_URLS: !Ref TargetUrls
+          REQUEST_TIMEOUT_SECONDS: !Ref RequestTimeoutSeconds
+          LATENCY_THRESHOLD_MS: !Ref LatencyThresholdMs
+          LOG_TTL_DAYS: !Ref LogTtlDays
+      Policies:
+        - Statement:
+            - Sid: AllowDynamoDBPutHealthCheck
+              Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt HealthChecksTable.Arn
+            - Sid: AllowSnsPublishAlert
+              Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: !Ref AlertsTopic
+      Events:
+        ScheduledCheck:
+          Type: Schedule
+          Properties:
+            Schedule: !Ref ScheduleExpression
+            Name: !Sub "${AWS::StackName}-schedule"
+            Description: Scheduled trigger for CloudPulse endpoint health checks.
+            Enabled: true
+
+Outputs:
+  HealthChecksTableName:
+    Description: DynamoDB table storing endpoint health-check records.
+    Value: !Ref HealthChecksTable
+  AlertsTopicArn:
+    Description: SNS topic ARN for uptime and latency alerts.
+    Value: !Ref AlertsTopic
+  CheckerFunctionArn:
+    Description: Lambda function ARN executing endpoint checks.
+    Value: !GetAtt CheckerFunction.Arn
