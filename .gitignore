@@ -1,0 +1,22 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# AWS SAM & local artifacts
+.aws-sam/
+samconfig.toml
+
+# Environment & secrets
+.env
+*.local
+
+# OS & editor files
+.DS_Store
+.vscode/settings.json
