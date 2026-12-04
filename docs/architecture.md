@@ -1,13 +1,13 @@
 # CloudPulse Architecture
 
-CloudPulse is a serverless website uptime and latency monitoring system built on AWS event-driven services and paired with a Python Streamlit dashboard (`dashboard/app.py`, built in Phase 6).
+CloudPulse is a serverless website uptime and latency monitoring system built on AWS event-driven services and paired with a Python Streamlit dashboard (`dashboard/app.py`).
 
 ## Business & Operational Value
 
-* **Faster Incident Response:** Automated checks and immediate SNS alerts surface endpoint outages and latency degradation before users report widespread issues.
-* **Pay-Per-Use Cost Efficiency:** Serverless execution (`Lambda`, `EventBridge`, `DynamoDB` on-demand billing) avoids paying for idle servers or always-on database instances between check intervals.
-* **Low Operational Overhead:** Managed AWS services and DynamoDB TTL expiration eliminate routine server patching, cron maintenance, and manual log cleanup.
-* **Developer Maintainability:** Clear separation across HTTP probing (`monitor.py`), orchestration and persistence (`handler.py`), alerting (`alert.py`), infrastructure (`template.yaml`), and visualization (`dashboard/app.py`) keeps code modular, testable, and easy to extend.
+- **Faster Incident Response:** Automated checks and immediate SNS alerts surface endpoint outages and latency degradation before users report widespread issues.
+- **Pay-Per-Use Cost Efficiency:** Serverless execution (`Lambda`, `EventBridge`, `DynamoDB` on-demand billing) avoids paying for idle servers or always-on database instances between check intervals.
+- **Low Operational Overhead:** Managed AWS services and DynamoDB TTL expiration eliminate routine server patching, cron maintenance, and manual log cleanup.
+- **Developer Maintainability:** Clear separation across HTTP probing (`monitor.py`), orchestration and persistence (`handler.py`), alerting (`alert.py`), infrastructure (`template.yaml`), and visualization (`dashboard/app.py`) keeps code modular, testable, and easy to extend.
 
 ## System Architecture
 
@@ -31,6 +31,7 @@ cloudpulse/
 │   └── app.py
 ├── docs/
 │   ├── architecture.md
+│   ├── context.md
 │   └── setup.md
 ├── src/
 │   ├── checker/
@@ -51,23 +52,23 @@ cloudpulse/
 
 ## Core Components
 
-* **Amazon EventBridge Scheduler (`template.yaml`)**: Invokes the Lambda checker on a configurable schedule (`rate(5 minutes)` by default).
-* **AWS Lambda Checker (`src/checker/handler.py` & `src/checker/monitor.py`)**:
-  * Reuses module-level `boto3` clients/resources and a shared `urllib3.PoolManager` across warm invocations.
-  * Applies bounded retries (`urllib3.util.Retry`) on transient errors (`429`, `502`, `503`, `504`, socket/read errors) with explicit connect and read timeouts.
-  * Classifies `200`–`399` responses as healthy while capturing status errors, TLS/SSL failures, timeouts, and latency threshold breaches.
-* **Amazon DynamoDB (`HealthChecksTable`)**:
-  * Uses `target_url` (partition key) and `checked_at` (ISO-8601 UTC sort key) so per-endpoint history queries are direct and ordered by timestamp.
-  * Uses `PAY_PER_REQUEST` billing and enables TTL on `expires_at` so old check records expire automatically.
-* **Amazon SNS (`AlertsTopic` & `src/notifier/alert.py`)**:
-  * Publishes structured JSON payloads and message attributes (`severity`, `target_url`) when an endpoint is down or exceeds `latency_threshold_ms`.
-* **Streamlit Dashboard (`dashboard/app.py`)**:
-  * Added in Phase 6 to display uptime percentages, latency trends, and check history from DynamoDB or local sample records.
+- **Amazon EventBridge Scheduler (`template.yaml`)**: Invokes the Lambda checker on a configurable schedule (`rate(5 minutes)` by default).
+- **AWS Lambda Checker (`src/checker/handler.py` & `src/checker/monitor.py`)**:
+  - Reuses module-level `boto3` clients/resources and a shared `urllib3.PoolManager` across warm invocations.
+  - Applies bounded retries (`urllib3.util.Retry`) on transient errors (`429`, `502`, `503`, `504`, socket/read errors) with explicit connect and read timeouts.
+  - Classifies `200`–`399` responses as healthy while capturing status errors, TLS/SSL failures, timeouts, and latency threshold breaches.
+- **Amazon DynamoDB (`HealthChecksTable`)**:
+  - Uses `target_url` (partition key) and `checked_at` (ISO-8601 UTC sort key) so per-endpoint history queries are direct and ordered by timestamp.
+  - Uses `PAY_PER_REQUEST` billing and enables TTL on `expires_at` so old check records expire automatically.
+- **Amazon SNS (`AlertsTopic` & `src/notifier/alert.py`)**:
+  - Publishes structured JSON payloads and message attributes (`severity`, `target_url`) when an endpoint is down or exceeds `latency_threshold_ms`.
+- **Streamlit Dashboard (`dashboard/app.py`)**:
+  - Displays uptime percentages, latency trends, and check history from DynamoDB or local sample records.
 
 ## Security & Reliability Controls
 
-* **Least-Privilege IAM**: The Lambda role is restricted to `dynamodb:PutItem` on `HealthChecksTable` and `sns:Publish` on `AlertsTopic` (plus standard CloudWatch Logs permissions).
-* **Bounded Execution Time**: Explicit per-request timeouts and capped retry counts keep Lambda runtime predictable even when target endpoints hang or fail.
+- **Least-Privilege IAM**: The Lambda role is restricted to `dynamodb:PutItem` on `HealthChecksTable` and `sns:Publish` on `AlertsTopic` (plus standard CloudWatch Logs permissions).
+- **Bounded Execution Time**: Explicit per-request timeouts and capped retry counts keep Lambda runtime predictable even when target endpoints hang or fail.
 
 ## Key Design Choices & Trade-Offs
 
@@ -78,3 +79,9 @@ cloudpulse/
 | **HTTP Client** | `urllib3` with `Retry` | `requests` / `httpx` | Keeps deployment dependencies minimal while providing connection pooling, backoff retries, and granular timeout/SSL handling. |
 | **Alerting** | Direct SNS publish from Lambda | SQS / EventBridge fan-out | Keeps the alerting path simple and low-latency for small-to-medium endpoint lists; extra queueing can be added later if needed. |
 | **Dashboard** | Standalone Streamlit app (`dashboard/app.py`) | Always-on hosted web service | Keeps UI deployment flexible and cost-light while supporting both live DynamoDB queries and offline sample data. |
+
+## Future Scaling Considerations
+
+- **Parallel Endpoint Probing:** For larger target lists, switch from sequential checks inside a single Lambda to concurrent requests (`asyncio`/`ThreadPoolExecutor`) or fan-out across parallel Lambda invocations via SQS/EventBridge to avoid execution timeout limits.
+- **Alert Deduplication & Cooldowns:** Track recent alert state in DynamoDB (or use CloudWatch Alarms) to enforce cooldown windows so flapping endpoints do not trigger repeated SNS notifications.
+- **Targeted DynamoDB Queries:** Replace broad table scans in the dashboard with per-endpoint `Query` operations on `target_url` and `checked_at` to keep read latency and RCU consumption low as check history grows.
